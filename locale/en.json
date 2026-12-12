@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Chat word search",
+    "description": "Adds a \"Search in this chat\" field above the composer of every open chat. Typing words lists every user and assistant message of that chat that contains all of them, newest first, with a snippet, the speaker, and the message time. Older history is paged in through the chat's own history loader, so the search covers the whole conversation rather than only what is on screen; very long chats stop after a bounded number of pages and say so. A row cannot scroll the transcript to its message, because the chat view owns that position. Matching is literal and case-insensitive over words, not fuzzy: word forms must match as written. Turning the bundle off removes the field; nothing is indexed or stored on the Host."
+  }
+}
