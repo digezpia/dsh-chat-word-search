@@ -38,6 +38,11 @@ window.__ModuleLoader__.load({
     const SNIPPET_CHARS = 220
     /** How long a revealed row stays highlighted. */
     const REVEAL_FLASH_MS = 1600
+    /** Class that pulses a row once when it is revealed, and the one it keeps while active. */
+    const REVEAL_CLASS = 'cws-reveal-target'
+    const ACTIVE_TARGET_CLASS = 'cws-active-target'
+    /** Opening characters of a message kept as its signature for row matching. */
+    const SIGNATURE_CHARS = 48
     /** Registered CSS highlight name; one target message is marked at a time. */
     const HIGHLIGHT_NAME = 'cws-find-match'
     /** Upper bound on painted ranges for one message. */
@@ -319,11 +324,22 @@ window.__ModuleLoader__.load({
 }
 /*
  * The searched words inside the revealed message. Painted through the CSS
- * Custom Highlight API, so the host's text nodes are never rewritten.
+ * Custom Highlight API, so the host's text nodes are never rewritten. The API
+ * allows only a few properties, so "bold" is drawn as a text stroke on top of
+ * the heavier weight where the engine honours it.
  */
 ::highlight(cws-find-match) {
   background-color: var(--dsw-alias-state-business-tertiary, #dfe6fd);
   color: var(--dsw-alias-label-primary, #0f1115);
+  font-weight: 700;
+  -webkit-text-stroke: 0.4px currentColor;
+  text-decoration: underline;
+}
+/* The message the reader was sent to keeps a quiet outline while it is active. */
+[data-chat-turn].cws-active-target {
+  border-radius: var(--dsw-radius-md, 10px);
+  outline: 2px solid var(--dsw-alias-brand-primary, #0f1115);
+  outline-offset: 2px;
 }
 @media (hover: hover) {
   .cws-row:hover {
@@ -445,7 +461,7 @@ window.__ModuleLoader__.load({
      * @returns the dock entry.
      */
     function WordSearchDock(props) {
-      const { translate: t, readWindow, readBinding, formatTime, onLoadOlder, reveal, paint, unpaint } = props
+      const { translate: t, readWindow, readBinding, formatTime, onLoadOlder, reveal, mark, unmark } = props
       const session = props.session
       const [expanded, setExpanded] = useState(false)
       const [query, setQuery] = useState('')
@@ -500,6 +516,7 @@ window.__ModuleLoader__.load({
             sourceKind: message.sourceKind,
             time: message.time,
             snippet: snippetOf(message.text, words),
+            signature: normalizeForMatch(message.text).slice(0, SIGNATURE_CHARS),
           })
         }
         items.reverse()
@@ -600,15 +617,15 @@ window.__ModuleLoader__.load({
       // the panel or clearing the field removes the marks.
       const activeTurn = activeItem === undefined ? 0 : activeItem.turn
       useEffect(() => {
-        if (!expanded || activeTurn <= 0) {
-          unpaint()
+        if (!expanded || activeItem === undefined || activeTurn <= 0) {
+          unmark()
           return
         }
-        paint(activeTurn, words)
-      }, [expanded, activeTurn, settled, revision, paint, unpaint])
+        mark(activeItem, words)
+      }, [expanded, activeTurn, activeSeq, settled, revision, mark, unmark])
 
-      // The marks belong to the plugin's mount, not to the page.
-      useEffect(() => () => { unpaint() }, [unpaint])
+      // The marks and the outline belong to the plugin's mount, not to the page.
+      useEffect(() => () => { unmark() }, [unmark])
 
       /** Notes that qualify coverage; they are shown in both the list and empty states. */
       const notes = []
@@ -755,34 +772,63 @@ window.__ModuleLoader__.load({
         notes.length === 0 ? null : h('div', { className: 'cws-notes', role: 'status', 'aria-live': 'polite' }, notes))
     }
 
-    /** The transcript row hosting one turn, inside the host's scroll container. */
-    function findTurnRow(turn) {
-      if (typeof document === 'undefined' || typeof turn !== 'number' || turn <= 0) return null
-      const scroller = document.querySelector('[data-conversation-scroll]')
-      const scope = scroller === null ? document : scroller
-      return scope.querySelector(`[data-chat-turn="${turn}"]:not([hidden])`)
+    /** Collapse whitespace and Markdown punctuation so rendered text matches the raw message. */
+    function normalizeForMatch(value) {
+      return value.replace(/[*_`#>~[\]()]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+    }
+
+    /** The scroll container the Conversation renders its transcript into. */
+    function conversationScroller() {
+      if (typeof document === 'undefined') return null
+      return document.querySelector('[data-conversation-scroll]')
     }
 
     /**
-     * Mark the searched words inside the revealed message.
+     * The transcript row that renders one message.
      *
-     * The message text belongs to the host and is rendered by React, so the
-     * plugin never rewrites it: it registers ranges with the CSS Custom
-     * Highlight API, which paints text without touching the DOM tree. When the
-     * API is absent, the row flash from `revealTurn` stays the only cue.
-     * @param turn - the turn whose row is highlighted.
-     * @param words - lowercase words to mark.
-     * @returns how many ranges were painted.
+     * A turn owns several rows carrying the same `data-chat-turn` — the user
+     * input, each assistant step, the process group — so the turn alone does
+     * not name the message. The row is chosen by its flow kind first and then by
+     * the message's own opening used as a text signature, so a click lands on
+     * the message it came from instead of the turn's first row.
+     * @param item - the result row being revealed.
+     * @returns the matching host row, or null while it is not rendered.
      */
-    function paintTextHighlight(turn, words) {
-      if (typeof document === 'undefined' || typeof CSS === 'undefined' || CSS.highlights === undefined) return 0
-      if (typeof Highlight !== 'function' || typeof NodeFilter === 'undefined') return 0
-      clearTextHighlight()
-      if (!Array.isArray(words) || words.length === 0) return 0
-      const row = findTurnRow(turn)
-      if (row === null) return 0
-      const lowerWords = words.filter(word => typeof word === 'string' && word !== '')
-      if (lowerWords.length === 0) return 0
+    function findMessageRow(item) {
+      if (typeof document === 'undefined' || item === null || typeof item !== 'object') return null
+      const turn = item.turn
+      if (typeof turn !== 'number' || turn <= 0) return null
+      const scroller = conversationScroller()
+      const scope = scroller === null ? document : scroller
+      if (typeof scope.querySelectorAll !== 'function') return null
+      const rows = Array.from(scope.querySelectorAll(`[data-chat-turn="${turn}"]:not([hidden])`))
+      if (rows.length === 0) return null
+      const wanted = item.role === 'assistant'
+        ? ['assistant-step']
+        : ['user', 'steering', 'context']
+      let candidates = rows.filter(row => wanted.includes(row.getAttribute('data-chat-flow-kind') ?? ''))
+      if (candidates.length === 0) candidates = rows
+      if (candidates.length === 1) return candidates[0]
+      const signature = typeof item.signature === 'string' ? item.signature : ''
+      if (signature !== '') {
+        const exact = candidates.find(row => normalizeForMatch(row.textContent ?? '').includes(signature))
+        if (exact !== undefined) return exact
+      }
+      // Several assistant steps in one turn: the answer is the last one.
+      return item.role === 'assistant' ? candidates[candidates.length - 1] : candidates[0]
+    }
+
+    /**
+     * Ranges covering every wanted word inside one rendered row.
+     * @param row - the host row.
+     * @param words - lowercase words to find.
+     * @returns the ranges, bounded by HIGHLIGHT_RANGE_LIMIT.
+     */
+    function collectWordRanges(row, words) {
+      if (typeof document === 'undefined' || typeof NodeFilter === 'undefined') return []
+      if (row === null || !Array.isArray(words) || typeof document.createTreeWalker !== 'function') return []
+      const wanted = words.filter(word => typeof word === 'string' && word !== '')
+      if (wanted.length === 0) return []
       const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
           const text = node.nodeValue
@@ -799,7 +845,7 @@ window.__ModuleLoader__.load({
       while (node !== null && ranges.length < HIGHLIGHT_RANGE_LIMIT) {
         const text = node.nodeValue ?? ''
         const lowered = text.toLowerCase()
-        for (const word of lowerWords) {
+        for (const word of wanted) {
           let from = 0
           for (;;) {
             const at = lowered.indexOf(word, from)
@@ -813,7 +859,19 @@ window.__ModuleLoader__.load({
         }
         node = walker.nextNode()
       }
-      if (ranges.length === 0) return 0
+      return ranges
+    }
+
+    /**
+     * Paint the ranges with the CSS Custom Highlight API, so the host's text
+     * nodes are never rewritten; the stylesheet draws them bold.
+     * @param ranges - the ranges to paint.
+     * @returns how many ranges were painted.
+     */
+    function paintRanges(ranges) {
+      clearPaintedRanges()
+      if (!Array.isArray(ranges) || ranges.length === 0) return 0
+      if (typeof CSS === 'undefined' || CSS.highlights === undefined || typeof Highlight !== 'function') return 0
       try {
         CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...ranges))
       } catch {
@@ -822,39 +880,95 @@ window.__ModuleLoader__.load({
       return ranges.length
     }
 
-    /** Remove the painted ranges, if any. */
-    function clearTextHighlight() {
+    /** Drop the painted ranges. */
+    function clearPaintedRanges() {
       if (typeof CSS === 'undefined' || CSS.highlights === undefined) return
       CSS.highlights.delete(HIGHLIGHT_NAME)
     }
 
+    /** The row the reader was last sent to; it keeps the active outline. */
+    let activeRow = null
+
+    /** Outline one row and release the previous one. */
+    function setActiveRow(row) {
+      if (activeRow === row) return
+      if (activeRow !== null && activeRow.classList !== undefined) activeRow.classList.remove(ACTIVE_TARGET_CLASS)
+      activeRow = row
+      if (row !== null && row.classList !== undefined) row.classList.add(ACTIVE_TARGET_CLASS)
+    }
+
+    /** Center the matched word rather than the whole (possibly long) message. */
+    function scrollRangeIntoView(range) {
+      if (range === null || typeof range.getBoundingClientRect !== 'function') return false
+      const rect = range.getBoundingClientRect()
+      if (rect === null || rect.height === 0) return false
+      const scroller = conversationScroller()
+      if (scroller === null || typeof scroller.getBoundingClientRect !== 'function') return false
+      const box = scroller.getBoundingClientRect()
+      const delta = rect.top - box.top - (box.height / 2) + (rect.height / 2)
+      try {
+        if (typeof scroller.scrollBy === 'function') scroller.scrollBy({ top: delta, behavior: 'smooth' })
+        else scroller.scrollTop += delta
+      } catch {
+        return false
+      }
+      return true
+    }
+
     /**
-     * Scroll the transcript to a message's turn and flash that row.
-     * The Conversation exposes no navigation API, so this reads the host's own
-     * anchor attribute after `loadThrough()` has paged the turn into the window.
-     * @param turn - the turn number the message belongs to.
-     * @returns whether a row was found and scrolled to.
+     * Mark a message's words, give its row the active outline, and optionally
+     * flash and scroll it. Shared by the click and by the re-mark that follows a
+     * transcript re-render.
+     * @param item - the result row.
+     * @param words - lowercase words to mark.
+     * @param flash - whether to pulse the row once.
+     * @param scroll - whether to move the transcript to the words.
+     * @returns whether the row was found.
      */
-    async function revealTurn(turn) {
-      if (typeof document === 'undefined' || typeof turn !== 'number' || turn <= 0) return false
+    function markMessage(item, words, flash, scroll) {
+      const row = findMessageRow(item)
+      if (row === null) return false
+      setActiveRow(row)
+      const ranges = collectWordRanges(row, words)
+      paintRanges(ranges)
+      if (flash === true && row.classList !== undefined) {
+        row.classList.add(REVEAL_CLASS)
+        setTimeout(() => { row.classList.remove(REVEAL_CLASS) }, REVEAL_FLASH_MS)
+      }
+      if (scroll === true) {
+        const centered = ranges.length > 0 ? scrollRangeIntoView(ranges[0]) : false
+        if (!centered && typeof row.scrollIntoView === 'function') {
+          try {
+            row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          } catch {
+            // Scrolling is the host's; a refusal leaves the reader where they were.
+          }
+        }
+      }
+      return true
+    }
+
+    /**
+     * Page the message into the window and send the reader to it.
+     * The Conversation exposes no navigation API, so this works on the host's
+     * own turn anchor after `loadThrough()` has paged the turn in.
+     * @param item - the result row.
+     * @param words - lowercase words to mark.
+     * @returns whether the message was found.
+     */
+    async function revealMessage(item, words) {
+      if (typeof document === 'undefined') return false
       const tick = () => new Promise((resolve) => {
         if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { resolve() })
         else setTimeout(resolve, 16)
       })
-      let row = findTurnRow(turn)
+      let row = findMessageRow(item)
       for (let attempt = 0; row === null && attempt < 45; attempt += 1) {
         await tick()
-        row = findTurnRow(turn)
+        row = findMessageRow(item)
       }
       if (row === null) return false
-      try {
-        row.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      } catch {
-        return false
-      }
-      row.classList.add('cws-reveal-target')
-      setTimeout(() => { row.classList.remove('cws-reveal-target') }, REVEAL_FLASH_MS)
-      return true
+      return markMessage(item, words, true, true)
     }
 
     return {
@@ -909,12 +1023,14 @@ window.__ModuleLoader__.load({
                   // A refused page is not fatal: the row may already be rendered.
                 }
               }
-              const landed = await revealTurn(item.turn)
-              if (landed) paintTextHighlight(item.turn, Array.isArray(words) ? words : [])
+              const landed = await revealMessage(item, words)
               return landed
             },
-            paint: (turn, words) => paintTextHighlight(turn, Array.isArray(words) ? words : []),
-            unpaint: () => clearTextHighlight(),
+            mark: (item, words) => markMessage(item, words, false, false),
+            unmark: () => {
+              clearPaintedRanges()
+              setActiveRow(null)
+            },
             formatTime: (value) => {
               if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return ''
               try {

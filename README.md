@@ -32,10 +32,10 @@ Each result row shows the matched message's excerpt with the searched words mark
 today, the date for older messages. Results are newest first, and the counter in the field reports how
 many messages matched.
 
-**Picking a result scrolls the chat to that message**, flashes it once, and **marks the searched words
-right inside that message**, so a match is not just a quotation but the place in the conversation where
-it was said. The marks stay while that result is the active one and disappear when the panel collapses
-or the field is cleared.
+**Picking a result scrolls the chat to that message**, centres the matched word, flashes the row, and
+**marks the searched words in bold inside the message**, so a match is not just a quotation but the
+place in the conversation where it was said. The marked message keeps an outline while it stays the
+active result; the marks and the outline disappear when the panel collapses or the field is cleared.
 
 ## How it works
 
@@ -49,8 +49,8 @@ or the field is cleared.
    results" answer is never silently a half-searched one.
 4. While a query is active, a new answer or a newly loaded page is picked up automatically.
 5. Picking a result pages the message's turn into the window through the Session's
-   `loadThrough(seq)` jump loader, then scrolls the transcript to that turn, flashes the row, and marks
-   the searched words inside the message's text.
+   `loadThrough(seq)` jump loader, picks that message's own row inside the turn, centres the matched
+   word, flashes the row, and marks the words in bold.
 6. `Enter` repeats the search, `Escape` clears the field and then collapses the panel (and does not
    reach the host's stop-the-turn gesture), the chevron collapses, × clears and returns focus.
 
@@ -60,21 +60,24 @@ history through the chat's own loader — and disappears when collapsed.
 ## How the jump works, and why it can break
 
 The Conversation view owns the transcript and exposes no navigation API, so the jump is the one place
-this plugin touches host DOM: it scrolls the host's own `[data-conversation-scroll]` container to the
-row carrying `data-chat-turn="<n>"` — the same anchor the host's turn rail uses — and adds a
-`cws-reveal-target` class to that row for one moment before removing it again.
+this plugin touches host DOM. It works in two steps:
 
-The consequence: **the landing point is the message's turn, not a pixel-exact message**, because the
-turn is the address the host publishes. A turn usually holds one user message and its answer, so the
-match is on screen after the jump. If a future Harness release renames those attributes, the search
-keeps working and only the scroll falls back to doing nothing.
+1. **Find the message's row, not its turn.** A turn renders several rows carrying the same
+   `data-chat-turn` — the user input, every assistant step, the process group — so the turn alone is
+   not the message. The plugin narrows the turn's rows by `data-chat-flow-kind` (`assistant-step` for
+   an answer, `user` / `steering` / `context` for input) and then by the message's own opening used as
+   a text signature, which separates several assistant steps in one turn. With one candidate left it
+   scrolls `[data-conversation-scroll]` to the first matched word so the word, not just the message, is
+   centred.
+2. **Mark the words without rewriting the host's markup.** The words are painted with the browser's
+   CSS Custom Highlight API (`CSS.highlights` + `::highlight(cws-find-match)`): React stays the only
+   owner of that text and the plugin never inserts elements into it. That API allows only a few
+   properties, so "bold" is drawn as `font-weight: 700` where the engine honours it plus a
+   `-webkit-text-stroke` of the text colour, which thickens the glyphs; an underline and the row
+   outline carry the emphasis if a property is ignored.
 
-The words inside the message are marked with the browser's **CSS Custom Highlight API**
-(`CSS.highlights` + `::highlight(cws-find-match)`), not by rewriting the host's markup: React stays the
-only owner of that text, and the plugin never inserts elements into it. Where the API is unavailable
-(for example an older Electron), the jump still scrolls and flashes, and only the word marks are
-missing. Because the marks are ranges over live text nodes, they are re-applied when the transcript
-re-renders — for instance while an answer is still streaming.
+If a future Harness release renames those attributes, the search keeps working and the jump falls back
+to doing nothing rather than throwing.
 
 ## Limitations
 
@@ -84,9 +87,13 @@ re-renders — for instance while an answer is still streaming.
   searched — they are not messages of the chat.
 - **At most 200 rows are drawn** for one query in a very long chat; the note says how many messages
   matched in total.
-- **Turn-level landing** for the jump, as described above.
+- **Row matching is text-based inside the turn.** The flow kind narrows the candidates and the
+  message's opening picks one; a message whose text the host renders very differently from its log
+  form (for example one that starts with a code fence) falls back to the last assistant step of the
+  turn.
 - **Word marks need the CSS Custom Highlight API.** Without it the jump still scrolls and flashes, but
-  the matched words inside the message are not marked.
+  the matched words are not marked; where the API exists but ignores a property, the text stroke and
+  underline still make the word stand out.
 - **Partial coverage on very long chats.** The eight-page bound exists so one search cannot page a
   whole 100 000-event log.
 
