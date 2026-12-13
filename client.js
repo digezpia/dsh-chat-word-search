@@ -1,20 +1,25 @@
 /**
- * Browser half of chat word search: a find-in-chat bar in the Conversation's
- * input dock, directly above the composer.
+ * Browser half of chat word search: a find-in-chat control in the
+ * Conversation's input dock, directly above the composer.
+ *
+ * Collapsed it is one magnifier button; expanded it is a search field with the
+ * matching messages under it. Picking a row pages that message's turn into the
+ * window through the Session's own `loadThrough()` verb and scrolls the
+ * transcript to it.
  *
  * The bar belongs to one Session: it reads that Session's event window
- * (`sessions.binding(sessionId).eventSource`), pages older history through the
- * Session's own `loadOlder()` verb so "all messages" means all of them, and
- * lists every user or assistant message that contains the typed words. It
- * keeps no index, copies no log, and imports no Harness Client package; every
- * colour comes from the host theme tokens, with a fallback where a token is
- * absent from an older theme.
+ * (`sessions.binding(sessionId).eventSource`), pages older history through
+ * `loadOlder()` so "all messages" means all of them, and keeps no index and no
+ * copy of the log. It imports no Harness Client package; colours come from host
+ * theme tokens, with a fallback where a token is absent.
  *
- * The Conversation owns the transcript, so a row cannot scroll the reader to
- * its message: results are a reading surface, not a jump target.
+ * Jumping to a message is the one place that touches host DOM: the Conversation
+ * owns scroll position and exposes no navigation API, so the plugin scrolls the
+ * host's own `[data-conversation-scroll]` container to the row carrying the
+ * message's `data-chat-turn` — the same attribute the host's turn rail reads.
  */
 window.__ModuleLoader__.load({
-  id: '@local/chat-word-search',
+  id: 'dsh-chat-word-search',
 
   factory(require) {
     const React = require('react')
@@ -23,7 +28,7 @@ window.__ModuleLoader__.load({
 
     /** Dictionary namespace for the bar's copy. */
     const NS = 'chatWordSearch'
-    /** Typing pause before a scan, and before older history is requested. */
+    /** Typing pause before a scan. */
     const SEARCH_DEBOUNCE_MS = 160
     /** Older-history pages one query may load (~50–500 events each) before coverage is reported as partial. */
     const PAGE_LIMIT = 8
@@ -31,14 +36,19 @@ window.__ModuleLoader__.load({
     const SHOWN_LIMIT = 200
     /** Excerpt bound in characters, wide enough for the word to keep its sentence. */
     const SNIPPET_CHARS = 220
+    /** How long a revealed row stays highlighted. */
+    const REVEAL_FLASH_MS = 1600
     /** Dock entry id, and its position after Todo (0) and Goal (10) and before the queue strip (20). */
     const ENTRY_ID = 'chat-word-search'
     const ENTRY_ORDER = 15
 
     const en = {
+      open: 'Search in this chat',
       placeholder: 'Search in this chat',
       inputLabel: 'Search messages in this chat',
       clear: 'Clear search',
+      collapse: 'Collapse search',
+      reveal: 'Show this message in the chat',
       results: 'Matching messages',
       found: 'Messages: {count}',
       shown: 'Showing {shown} of {total}',
@@ -54,9 +64,12 @@ window.__ModuleLoader__.load({
     }
 
     const ru = {
+      open: 'Поиск в этом чате',
       placeholder: 'Поиск в этом чате',
       inputLabel: 'Поиск по сообщениям этого чата',
       clear: 'Очистить поиск',
+      collapse: 'Свернуть поиск',
+      reveal: 'Показать сообщение в чате',
       results: 'Найденные сообщения',
       found: 'Сообщений: {count}',
       shown: 'Показано {shown} из {total}',
@@ -72,16 +85,41 @@ window.__ModuleLoader__.load({
     }
 
     // Host theme tokens only, each with a fallback so an older theme still
-    // renders: the bar sits between the host's Todo card and the composer card.
+    // renders: the control sits between the host's Todo card and the composer.
     const STYLES = `
 .cws-dock {
   display: flex;
   flex-direction: column;
-  gap: 6px;
   width: calc(100% - 4 * var(--dsh-composer-dock-inset, 0px));
   max-width: var(--dsh-composer-card-max-width, 100%);
   min-width: 0;
   margin: 0 auto;
+}
+.cws-dock[data-expanded] {
+  gap: 6px;
+}
+.cws-launcher {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-end;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+  cursor: pointer;
+}
+.cws-launcher:hover {
+  background: var(--dsw-alias-bg-layer-2, #f2f3f5);
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+.cws-launcher:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #0f1115));
+  outline-offset: 1px;
 }
 .cws-bar {
   display: flex;
@@ -131,7 +169,7 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary, #6b7280);
   white-space: nowrap;
 }
-.cws-clear {
+.cws-iconButton {
   display: flex;
   flex: none;
   align-items: center;
@@ -145,11 +183,11 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary, #6b7280);
   cursor: pointer;
 }
-.cws-clear:hover {
+.cws-iconButton:hover {
   background: var(--dsw-alias-bg-layer-2, #f2f3f5);
   color: var(--dsw-alias-label-primary, #0f1115);
 }
-.cws-clear:focus-visible {
+.cws-iconButton:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #0f1115));
   outline-offset: 1px;
 }
@@ -174,8 +212,23 @@ window.__ModuleLoader__.load({
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  width: 100%;
   padding: 6px 8px;
+  box-sizing: border-box;
+  border: 0;
   border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cws-row[data-active] {
+  background: var(--dsw-alias-bg-layer-2, #f2f3f5);
+}
+.cws-row:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #0f1115));
+  outline-offset: -2px;
 }
 .cws-row-main {
   display: flex;
@@ -236,6 +289,30 @@ window.__ModuleLoader__.load({
   line-height: 1.5;
   color: var(--dsw-alias-label-secondary, #6b7280);
 }
+/*
+ * The revealed message lives in the host's transcript, so its highlight is a
+ * class the plugin adds to that row for one moment and removes again.
+ */
+[data-chat-turn].cws-reveal-target {
+  animation: cws-reveal-flash ${REVEAL_FLASH_MS}ms ease-out 1;
+  border-radius: var(--dsw-radius-md, 10px);
+}
+@keyframes cws-reveal-flash {
+  0% {
+    background-color: var(--dsw-alias-bg-layer-2, #f2f3f5);
+    box-shadow: inset 0 0 0 2px var(--dsw-alias-brand-primary, #0f1115);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 2px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-chat-turn].cws-reveal-target {
+    animation: none;
+    outline: 2px solid var(--dsw-alias-brand-primary, #0f1115);
+  }
+}
 @media (hover: hover) {
   .cws-row:hover {
     background: var(--dsw-alias-bg-layer-2, #f2f3f5);
@@ -279,15 +356,24 @@ window.__ModuleLoader__.load({
 
     /**
      * Read the user and assistant messages out of a Session event window.
+     * `user/message` carries no turn number, so the walk tracks the latest
+     * `turn/start`; that turn is what the transcript anchors and scrolls by.
      * @param entries - contiguous event-window entries.
-     * @returns the messages in conversation order with their session seq and time.
+     * @returns messages in conversation order with seq, turn, time, and text.
      */
     function collectMessages(entries) {
       const messages = []
+      let turn = 0
       for (const entry of entries) {
         if (entry === null || typeof entry !== 'object' || entry.type !== 'event') continue
         const event = entry.event
         if (event === null || typeof event !== 'object') continue
+        if (event.type === 'turn/start') {
+          if (event.data !== null && typeof event.data === 'object' && typeof event.data.turn === 'number') {
+            turn = event.data.turn
+          }
+          continue
+        }
         const role = event.type === 'user/message' ? 'user'
           : event.type === 'assistant/message' ? 'assistant'
             : undefined
@@ -300,8 +386,14 @@ window.__ModuleLoader__.load({
           && typeof message.source.kind === 'string'
           ? message.source.kind
           : ''
+        const ownTurn = role === 'assistant'
+          && event.data !== null && typeof event.data === 'object'
+          && typeof event.data.turn === 'number'
+          ? event.data.turn
+          : turn
         messages.push({
           seq: typeof event.seq === 'number' ? event.seq : 0,
+          turn: ownTurn,
           time: typeof event.time === 'number' ? event.time : 0,
           role,
           sourceKind,
@@ -335,19 +427,21 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The find-in-chat bar: one field over this Session's messages and the list
-     * of every message containing the typed words.
-     * @param props - session-bound reads plus localized copy.
+     * The find-in-chat control: a magnifier while collapsed, and the field with
+     * its matching messages while expanded.
+     * @param props - session-bound reads, reveal, and localized copy.
      * @returns the dock entry.
      */
     function WordSearchDock(props) {
-      const { translate: t, readWindow, readBinding, formatTime, onLoadOlder } = props
+      const { translate: t, readWindow, readBinding, formatTime, onLoadOlder, reveal } = props
       const session = props.session
+      const [expanded, setExpanded] = useState(false)
       const [query, setQuery] = useState('')
       const [settled, setSettled] = useState('')
       const [attempt, setAttempt] = useState(0)
       const [revision, setRevision] = useState(0)
       const [paging, setPaging] = useState(false)
+      const [activeSeq, setActiveSeq] = useState(0)
       const [results, setResults] = useState({ phase: 'idle', query: '', items: [], hasMore: false, failedPaging: false })
       /** Pages each distinct query already pulled, so Enter cannot page the log again. */
       const pagesByQuery = useRef(new Map())
@@ -361,8 +455,19 @@ window.__ModuleLoader__.load({
         return () => { clearTimeout(timer) }
       }, [normalized, settled])
 
+      // Expanding puts the caret where the user expects it.
+      useEffect(() => {
+        if (!expanded) return
+        inputRef.current?.focus()
+      }, [expanded])
+
+      const collapse = useCallback(() => {
+        setExpanded(false)
+      }, [])
+
       const clearQuery = useCallback(() => {
         setQuery('')
+        setActiveSeq(0)
         inputRef.current?.focus()
       }, [])
 
@@ -378,6 +483,7 @@ window.__ModuleLoader__.load({
           if (!words.every(word => lowered.includes(word))) continue
           items.push({
             seq: message.seq,
+            turn: message.turn,
             role: message.role,
             sourceKind: message.sourceKind,
             time: message.time,
@@ -417,9 +523,7 @@ window.__ModuleLoader__.load({
         }
       }, [readBinding])
 
-      // Rows for the settled words and the current window. The field's value is
-      // immediate; scanning waits for the typing pause so a keystroke does not
-      // walk the whole window and re-render every row.
+      // Rows for the settled words and the current window.
       useEffect(() => {
         if (settled === '') {
           setResults({ phase: 'idle', query: '', items: [], hasMore: false, failedPaging: false })
@@ -498,42 +602,62 @@ window.__ModuleLoader__.load({
           'aria-label': t('results'),
           tabIndex: 0,
           'aria-busy': paging ? 'true' : undefined,
-        }, shown.map(item => h('li', {
-          key: `${item.seq}-${item.role}`,
-          className: 'cws-row',
-        },
-        h('span', { className: 'cws-row-main' },
-          h('span', { className: 'cws-row-text' }, renderMarked(item.snippet, words))),
-        h('span', { className: 'cws-row-meta' },
-          h('span', { className: 'cws-row-role' },
-            item.role === 'assistant'
-              ? t('assistant')
-              : item.sourceKind !== '' && item.sourceKind !== 'user' ? t('context') : t('user')),
-          h('span', null, formatTime(item.time))))))
+        }, shown.map(item => h('li', { key: `${item.seq}-${item.role}` },
+          h('button', {
+            type: 'button',
+            className: 'cws-row',
+            title: t('reveal'),
+            'data-active': item.seq === activeSeq ? '' : undefined,
+            onClick: () => {
+              setActiveSeq(item.seq)
+              void reveal(item)
+            },
+          },
+          h('span', { className: 'cws-row-main' },
+            h('span', { className: 'cws-row-text' }, renderMarked(item.snippet, words))),
+          h('span', { className: 'cws-row-meta' },
+            h('span', { className: 'cws-row-role' },
+              item.role === 'assistant'
+                ? t('assistant')
+                : item.sourceKind !== '' && item.sourceKind !== 'user' ? t('context') : t('user')),
+            h('span', null, formatTime(item.time)))))))
       } else if (ready) {
         body = h('div', { className: 'cws-empty' }, t('loadingHistory'))
       }
 
-      // A blank Conversation has no message to find yet: the bar appears with
-      // the first message so the new-session home stays uncluttered.
+      // A blank Conversation has no message to find yet.
       if (session !== undefined && session !== null && session.blank === true) return null
 
-      return h('div', { className: 'cws-dock' },
+      const magnifier = h('svg', {
+        width: 15,
+        height: 15,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        'aria-hidden': true,
+        focusable: false,
+        style: { display: 'block' },
+      }, h('circle', { cx: 7, cy: 7, r: 4.25 }), h('path', { d: 'M10.2 10.2 13.4 13.4' }))
+
+      if (!expanded) {
+        return h('div', { className: 'cws-dock' },
+          h('style', { dangerouslySetInnerHTML: { __html: STYLES } }),
+          h('button', {
+            type: 'button',
+            className: 'cws-launcher',
+            title: t('open'),
+            'aria-label': t('open'),
+            'aria-expanded': false,
+            onClick: () => { setExpanded(true) },
+          }, magnifier))
+      }
+
+      return h('div', { className: 'cws-dock', 'data-expanded': '' },
         h('style', { dangerouslySetInnerHTML: { __html: STYLES } }),
         h('div', { className: 'cws-bar' },
-          h('span', { className: 'cws-glyph' },
-            h('svg', {
-              width: 15,
-              height: 15,
-              viewBox: '0 0 16 16',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 1.5,
-              strokeLinecap: 'round',
-              'aria-hidden': true,
-              focusable: false,
-              style: { display: 'block' },
-            }, h('circle', { cx: 7, cy: 7, r: 4.25 }), h('path', { d: 'M10.2 10.2 13.4 13.4' }))),
+          h('span', { className: 'cws-glyph' }, magnifier),
           h('input', {
             ref: inputRef,
             className: 'cws-input',
@@ -557,13 +681,13 @@ window.__ModuleLoader__.load({
               event.preventDefault()
               event.stopPropagation()
               if (query !== '') clearQuery()
-              else event.currentTarget.blur()
+              else collapse()
             },
           }),
           ready ? h('span', { className: 'cws-count', role: 'status', 'aria-live': 'polite' }, t('found', { count: items.length })) : null,
           query === '' ? null : h('button', {
             type: 'button',
-            className: 'cws-clear',
+            className: 'cws-iconButton',
             'aria-label': t('clear'),
             title: t('clear'),
             onClick: clearQuery,
@@ -578,18 +702,72 @@ window.__ModuleLoader__.load({
             'aria-hidden': true,
             focusable: false,
             style: { display: 'block' },
-          }, h('path', { d: 'M3.5 3.5 10.5 10.5' }), h('path', { d: 'M10.5 3.5 3.5 10.5' })))),
+          }, h('path', { d: 'M3.5 3.5 10.5 10.5' }), h('path', { d: 'M10.5 3.5 3.5 10.5' }))),
+          h('button', {
+            type: 'button',
+            className: 'cws-iconButton',
+            'aria-label': t('collapse'),
+            title: t('collapse'),
+            'aria-expanded': true,
+            onClick: collapse,
+          }, h('svg', {
+            width: 13,
+            height: 13,
+            viewBox: '0 0 14 14',
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.5,
+            strokeLinecap: 'round',
+            'aria-hidden': true,
+            focusable: false,
+            style: { display: 'block' },
+          }, h('path', { d: 'M2.5 5 7 9.5 11.5 5' }))),
+        ),
         body,
         notes.length === 0 ? null : h('div', { className: 'cws-notes', role: 'status', 'aria-live': 'polite' }, notes))
+    }
+
+    /**
+     * Scroll the transcript to a message's turn and flash that row.
+     * The Conversation exposes no navigation API, so this reads the host's own
+     * anchor attribute after `loadThrough()` has paged the turn into the window.
+     * @param turn - the turn number the message belongs to.
+     * @returns whether a row was found and scrolled to.
+     */
+    async function revealTurn(turn) {
+      if (typeof document === 'undefined' || typeof turn !== 'number' || turn <= 0) return false
+      const findRow = () => {
+        const scroller = document.querySelector('[data-conversation-scroll]')
+        const scope = scroller === null ? document : scroller
+        return scope.querySelector(`[data-chat-turn="${turn}"]:not([hidden])`)
+      }
+      const tick = () => new Promise((resolve) => {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { resolve() })
+        else setTimeout(resolve, 16)
+      })
+      let row = findRow()
+      for (let attempt = 0; row === null && attempt < 45; attempt += 1) {
+        await tick()
+        row = findRow()
+      }
+      if (row === null) return false
+      try {
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      } catch {
+        return false
+      }
+      row.classList.add('cws-reveal-target')
+      setTimeout(() => { row.classList.remove('cws-reveal-target') }, REVEAL_FLASH_MS)
+      return true
     }
 
     return {
       inject: ['slots', 'locale', 'sessions'],
 
-      /** Register the find-in-chat bar for every open Conversation. */
+      /** Register the find-in-chat control for every open Conversation. */
       apply(ctx) {
         const t = ctx.locale.bind(NS)
-        ctx.effect(() => ctx.locale.register(NS, { en, ru }), 'chat-word-search: dictionaries')
+        ctx.effect(() => ctx.locale.register(NS, { en, ru }), 'dsh-chat-word-search: dictionaries')
         const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
         const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
         const isToday = (value) => {
@@ -603,7 +781,7 @@ window.__ModuleLoader__.load({
         /**
          * The face for one Session, cached so the component's effects see stable
          * function identities across renders. Every read resolves the live
-         * binding at call time: a Session that ends while the bar is mounted
+         * binding at call time: a Session that ends while the panel is open
          * fails soft instead of reading a stale window.
          */
         const faces = new Map()
@@ -621,6 +799,21 @@ window.__ModuleLoader__.load({
               const binding = ctx.sessions.binding(sessionId)
               if (binding === undefined) throw new Error('session unavailable')
               await binding.session.loadOlder()
+            },
+            reveal: async (item) => {
+              const binding = ctx.sessions.binding(sessionId)
+              if (binding !== undefined) {
+                try {
+                  const lifecycle = binding.session.getSnapshot()
+                  if (lifecycle !== undefined && lifecycle.openState === 'open') {
+                    // The turn-jump loader: page until the message's seq is covered.
+                    await binding.session.loadThrough(item.seq)
+                  }
+                } catch {
+                  // A refused page is not fatal: the row may already be rendered.
+                }
+              }
+              return await revealTurn(item.turn)
             },
             formatTime: (value) => {
               if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return ''

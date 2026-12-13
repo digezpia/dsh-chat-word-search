@@ -1,9 +1,10 @@
-# Bundle layer for @local/chat-word-search.
+# Bundle layer for dsh-chat-word-search.
 #
-# The search itself is browser-side: the bar reads the open Conversation's
-# Session event window and pages older history through the Session's own
-# `loadOlder()`. Nothing is indexed on the Host, so this layer only inserts the
-# plugin's Loader row — a switchable row of its own in Plugin Manager.
+# The search itself is browser-side: the control reads the open Conversation's
+# Session event window, pages older history through the Session's own
+# `loadOlder()`, and scrolls the transcript to a picked message. Nothing is
+# indexed on the Host, so this layer only inserts the plugin's Loader row — a
+# switchable row of its own in Plugin Manager.
 - insert:
     - id: chat-word-search
-      name: '@local/chat-word-search'
+      name: dsh-chat-word-search
