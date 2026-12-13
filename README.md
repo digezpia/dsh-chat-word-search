@@ -32,8 +32,10 @@ Each result row shows the matched message's excerpt with the searched words mark
 today, the date for older messages. Results are newest first, and the counter in the field reports how
 many messages matched.
 
-**Picking a result scrolls the chat to that message** and flashes it once, so a match is not just a
-quotation but a place in the conversation.
+**Picking a result scrolls the chat to that message**, flashes it once, and **marks the searched words
+right inside that message**, so a match is not just a quotation but the place in the conversation where
+it was said. The marks stay while that result is the active one and disappear when the panel collapses
+or the field is cleared.
 
 ## How it works
 
@@ -47,7 +49,8 @@ quotation but a place in the conversation.
    results" answer is never silently a half-searched one.
 4. While a query is active, a new answer or a newly loaded page is picked up automatically.
 5. Picking a result pages the message's turn into the window through the Session's
-   `loadThrough(seq)` jump loader, then scrolls the transcript to that turn.
+   `loadThrough(seq)` jump loader, then scrolls the transcript to that turn, flashes the row, and marks
+   the searched words inside the message's text.
 6. `Enter` repeats the search, `Escape` clears the field and then collapses the panel (and does not
    reach the host's stop-the-turn gesture), the chevron collapses, × clears and returns focus.
 
@@ -66,6 +69,13 @@ turn is the address the host publishes. A turn usually holds one user message an
 match is on screen after the jump. If a future Harness release renames those attributes, the search
 keeps working and only the scroll falls back to doing nothing.
 
+The words inside the message are marked with the browser's **CSS Custom Highlight API**
+(`CSS.highlights` + `::highlight(cws-find-match)`), not by rewriting the host's markup: React stays the
+only owner of that text, and the plugin never inserts elements into it. Where the API is unavailable
+(for example an older Electron), the jump still scrolls and flashes, and only the word marks are
+missing. Because the marks are ranges over live text nodes, they are re-applied when the transcript
+re-renders — for instance while an answer is still streaming.
+
 ## Limitations
 
 - **Literal word matching.** Case is ignored, but forms are not: `error` does not match `errors`, and
@@ -75,6 +85,8 @@ keeps working and only the scroll falls back to doing nothing.
 - **At most 200 rows are drawn** for one query in a very long chat; the note says how many messages
   matched in total.
 - **Turn-level landing** for the jump, as described above.
+- **Word marks need the CSS Custom Highlight API.** Without it the jump still scrolls and flashes, but
+  the matched words inside the message are not marked.
 - **Partial coverage on very long chats.** The eight-page bound exists so one search cannot page a
   whole 100 000-event log.
 

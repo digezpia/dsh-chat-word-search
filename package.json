@@ -1,6 +1,6 @@
 {
   "name": "dsh-chat-word-search",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Find every message of the open chat that contains the words you type, from a collapsible field above the composer, and jump to it.",
   "private": true,
   "type": "module",
